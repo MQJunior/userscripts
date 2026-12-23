@@ -24,6 +24,7 @@ quando você clica em **📎 Buscar anexos**. Não envia dados para nenhum outro
 Diagnóstico (F12 → Console): `MFG.diagnostico()` e `MFG.pacote()`.
 
 ## Versões
+- **1.3** – clicar em outro setor/lote limpa a captura anterior (os anexos não se acumulam mais).
 - **1.2** – atividades econômicas no mapa (ícone por categoria CNAE + nome a partir de 1:8.000), legenda, KML.
 - **1.1** – setor/loteamento, anexos, atividades econômicas.
 - **1.0** – ficha do lote, GeoJSON e pacote para o Gerenciador.

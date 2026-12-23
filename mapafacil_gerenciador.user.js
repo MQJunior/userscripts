@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mapa Fácil → Gerenciador de Projetos
 // @namespace    marciovicariotopografia.com.br
-// @version      1.2
+// @version      1.3
 // @description  Junta o que o Mapa Fácil já consulta ao clicar no lote/setor (lote, quadra, bairro, inscrição, IPTU, cartório, plano diretor, restrições…) e entrega ao Gerenciador: copiar o pacote ou baixar GeoJSON.
 // @match        https://portalmapa.goiania.go.gov.br/mapafacil/*
 // @run-at       document-start
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
   const W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
-  const VERSAO = '1.2';
+  const VERSAO = '1.3';
   const BASE = 'https://portalmapa.goiania.go.gov.br/servicogyn/rest/services/MapaServer/';
 
   // ------------------------------------------------------------------ catálogo (nome das camadas que interessam)
@@ -45,7 +45,16 @@
     'Mapa_MeioAmbiente/1', 'Mapa_ModeloEspacial/2', 'Mapa_MeioAmbiente/6', 'Mapa_ModeloEspacial/11']);
 
   // ------------------------------------------------------------------ captura
-  const cap = { porChave: {}, ordem: [], inicio: Date.now(), anexos: {} };   // anexos: 'Servico/camada/oid' -> [{id,nome,url,tipo}]
+  const cap = { porChave: {}, ordem: [], inicio: Date.now(), anexos: {}, clique: null };
+
+  // Um clique novo no mapa (lote OU setor) = consulta por ponto/retângulo com outra posição: começa do zero.
+  // As consultas seguintes que o site faz com o polígono do lote (rings) fazem parte do mesmo clique.
+  function marcaDoClique(params) {
+    if (!/geometryType=esriGeometryEnvelope|geometryType=esriGeometryPoint/.test(params)) return null;
+    const m = params.match(/[?&]geometry=([^&]*)/);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+  function zerar() { cap.porChave = {}; cap.ordem = []; cap.anexos = {}; cap.inicio = Date.now(); }   // anexos: 'Servico/camada/oid' -> [{id,nome,url,tipo}]
 
   function chaveDaUrl(url) {
     const m = String(url).match(/\/rest\/services\/MapaServer\/([^/]+)\/(?:MapServer|FeatureServer)\/(\d+)\/query/i);
@@ -65,6 +74,10 @@
       lista = j.features.map(f => f.attributes || {}).filter(a => a.ATTACHMENTID)
         .map(a => ({ id: a.ATTACHMENTID, nome: (a.NM || a.ATT_NAME || ('anexo ' + a.ATTACHMENTID)).replace(/\s+/g, ' ').trim(), tipo: a.CONTENT_TYPE || '', url: base + a.ATTACHMENTID }));
     }
+    const camada = dono.split('/').slice(0, 2).join('/');
+    const atual = ((cap.porChave[camada] || {}).features || [])[0];
+    if (atual && atual.attributes && atual.attributes.OBJECTID !== undefined && String(atual.attributes.OBJECTID) !== String(m[3])) return true;  // de outro setor/lote (chegou atrasado)
+    for (const d of Object.keys(cap.anexos)) if (d !== dono && d.startsWith(camada + '/')) delete cap.anexos[d];   // outro setor/lote da mesma camada
     cap.anexos[dono] = lista; agendarPainel(); return true;
   }
 
@@ -77,10 +90,8 @@
     if (!j || !Array.isArray(j.features)) return;
     const params = String(url) + '&' + String(corpo || '');
     if (/outStatistics=/.test(params)) return;                       // só contagem
-    // clique novo no LOTE (camada 0 por ponto/envelope) zera o que veio antes
-    if (chave === 'Feature_Base/0' && /geometryType=esriGeometryEnvelope|geometryType=esriGeometryPoint/.test(params)) {
-      cap.porChave = {}; cap.ordem = []; cap.inicio = Date.now(); cap.anexos = {};
-    }
+    const marca = marcaDoClique(params);
+    if (marca && marca !== cap.clique && /^(Feature_Base\/[0-2])$/.test(chave)) { zerar(); cap.clique = marca; }
     cap.porChave[chave] = { chave, nome: CAMADAS[chave] || chave, proximidade: PROXIMIDADE.test(params),
                             features: j.features, wkid: (j.spatialReference || {}).wkid || 31982, url: String(url) };
     if (!cap.ordem.includes(chave)) cap.ordem.push(chave);
@@ -457,7 +468,7 @@
     };
     const bk = p.querySelector('#mfg-kml');
     if (bk) bk.onclick = () => baixar(nomeArq + '_atividades.kml', kmlAtividades(comercios()), 'application/vnd.google-earth.kml+xml');
-    p.querySelector('#mfg-limpar').onclick = () => { cap.porChave = {}; cap.ordem = []; cap.anexos = {}; desenhar(); };
+    p.querySelector('#mfg-limpar').onclick = () => { zerar(); cap.clique = null; desenhar(); };
     p.querySelectorAll('.mfg-tg').forEach(t => { t.onclick = () => { const l = p.querySelector('#' + t.dataset.alvo); l.style.display = l.style.display === 'none' ? 'block' : 'none'; abertos[t.dataset.alvo] = l.style.display === 'block'; }; });
     p.querySelector('#mfg-ver').onclick = () => { const l = p.querySelector('#mfg-lista'); l.style.display = l.style.display === 'none' ? 'block' : 'none'; };
     p.querySelector('#mfg-min').onclick = () => { minimizado = !minimizado; p.querySelector('#mfg-corpo').style.display = minimizado ? 'none' : 'block'; };
