@@ -16,7 +16,9 @@ No [Mapa Fácil](https://portalmapa.goiania.go.gov.br/mapafacil/), ao clicar num
 - avisos (APP, nascente, risco geológico, declividade > 30%, área do aeroporto…);
 - 📎 anexos (decreto de aprovação, planta do loteamento) com link para baixar;
 - 🏪 atividades econômicas (nome + CNAE), com **🗺 Mostrar no mapa** por categoria e **⬇ KML**;
-- **📋 Copiar p/ Gerenciador**, **⬇ GeoJSON** (QGIS, SIRGAS 2000 / UTM 22S) e **⬇ Pacote**.
+- **📋 Copiar p/ Gerenciador**, **⬇ GeoJSON** (QGIS, SIRGAS 2000 / UTM 22S), **⬇ KML** do lote (Google Earth) e **⬇ Pacote**;
+- **📐 Abrir KML levantado**: desenha o seu levantamento (polígono e pontos) no mapa do Mapa Fácil e compara com o lote da prefeitura
+  (áreas, diferença, área em comum e maior afastamento entre as divisas).
 
 O script lê as respostas que o próprio site já busca. Só consulta o servidor da prefeitura
 quando você clica em **📎 Buscar anexos**. Não envia dados para nenhum outro lugar.
@@ -24,6 +26,7 @@ quando você clica em **📎 Buscar anexos**. Não envia dados para nenhum outro
 Diagnóstico (F12 → Console): `MFG.diagnostico()` e `MFG.pacote()`.
 
 ## Versões
+- **1.4** – ⬇ KML do lote; 📐 abrir KML do levantamento no mapa e comparar com o cadastro da prefeitura.
 - **1.3** – clicar em outro setor/lote limpa a captura anterior (os anexos não se acumulam mais).
 - **1.2** – atividades econômicas no mapa (ícone por categoria CNAE + nome a partir de 1:8.000), legenda, KML.
 - **1.1** – setor/loteamento, anexos, atividades econômicas.

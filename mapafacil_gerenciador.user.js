@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mapa Fácil → Gerenciador de Projetos
 // @namespace    marciovicariotopografia.com.br
-// @version      1.3
+// @version      1.4
 // @description  Junta o que o Mapa Fácil já consulta ao clicar no lote/setor (lote, quadra, bairro, inscrição, IPTU, cartório, plano diretor, restrições…) e entrega ao Gerenciador: copiar o pacote ou baixar GeoJSON.
 // @match        https://portalmapa.goiania.go.gov.br/mapafacil/*
 // @run-at       document-start
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
   const W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
-  const VERSAO = '1.3';
+  const VERSAO = '1.4';
   const BASE = 'https://portalmapa.goiania.go.gov.br/servicogyn/rest/services/MapaServer/';
 
   // ------------------------------------------------------------------ catálogo (nome das camadas que interessam)
@@ -389,6 +389,215 @@
     return `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Atividades econômicas – Mapa Fácil</name>${est}${pm}</Document></kml>`;
   }
 
+
+  // ------------------------------------------------------------------ 📐 KML: exportar o lote e comparar com o levantamento
+  function geoParaUtmSul(lon, lat, fuso = 22) {        // [lon, lat] (SIRGAS/WGS84) -> [E, N] UTM sul (GRS80)
+    const a = 6378137, f = 1 / 298.257222101, k0 = 0.9996, e2 = f * (2 - f), ep2 = e2 / (1 - e2);
+    const fi = lat * Math.PI / 180, lam = lon * Math.PI / 180, lam0 = (fuso * 6 - 183) * Math.PI / 180;
+    const N = a / Math.sqrt(1 - e2 * Math.sin(fi) ** 2), T = Math.tan(fi) ** 2, C = ep2 * Math.cos(fi) ** 2, A = (lam - lam0) * Math.cos(fi);
+    const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * fi - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * fi)
+      + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * fi) - (35 * e2 ** 3 / 3072) * Math.sin(6 * fi));
+    const E = 500000 + k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120);
+    const Nn = 10000000 + k0 * (M + N * Math.tan(fi) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24
+      + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720));
+    return [E, Nn];
+  }
+
+  // KML do lote (e da quadra/setor capturados) para o Google Earth / QGIS
+  function kmlLote() {
+    const x = s => String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const k = pacote(), pm = [];
+    const poligono = (nome, desc, aneis, estilo) => `<Placemark><name>${x(nome)}</name><description><![CDATA[${desc}]]></description>` +
+      `<styleUrl>#${estilo}</styleUrl><Polygon><tessellate>1</tessellate>` + aneis.map((r, i) =>
+        `<${i ? 'innerBoundaryIs' : 'outerBoundaryIs'}><LinearRing><coordinates>` +
+        r.map(([e, n]) => { const [lo, la] = utmSulParaGeo(e, n); return `${lo.toFixed(9)},${la.toFixed(9)},0`; }).join(' ') +
+        `</coordinates></LinearRing></${i ? 'innerBoundaryIs' : 'outerBoundaryIs'}>`).join('') + '</Polygon></Placemark>';
+    const geo = c => (((cap.porChave[c] || {}).features || [])[0] || {}).geometry;
+    if (k.lote && k.lote.aneis) {
+      pm.push(poligono('Lote ' + (k.lote.nome || '') + (k.quadra ? ' – Qd ' + k.quadra : ''),
+        `Cadastro da Prefeitura de Goiânia (Mapa Fácil)<br>CI ${x(k.lote.ci)}${k.inscricao ? '<br>Inscrição ' + x(k.inscricao) : ''}` +
+        `<br>Área ${br(k.lote.area_calc)} m² · perímetro ${br(k.lote.perimetro_calc)} m<br>Desenho de ${x(k.lote.desenhado_em)}`, k.lote.aneis, 'lote'));
+      k.lote.aneis[0].slice(0, -1).forEach(([e, n], i) => {
+        const [lo, la] = utmSulParaGeo(e, n);
+        pm.push(`<Placemark><name>V${i + 1}</name><description>E ${e.toFixed(3)} N ${n.toFixed(3)}</description><styleUrl>#vert</styleUrl>` +
+          `<Point><coordinates>${lo.toFixed(9)},${la.toFixed(9)},0</coordinates></Point></Placemark>`);
+      });
+    }
+    const gq = geo('Feature_Base/1'); if (gq && gq.rings) pm.push(poligono('Quadra ' + (k.quadra || ''), 'Quadra (Mapa Fácil)', gq.rings, 'quadra'));
+    const gb = geo('Feature_Base/2'); if (gb && gb.rings) pm.push(poligono(k.bairro || 'Setor', 'Setor/loteamento (Mapa Fácil)', gb.rings, 'setor'));
+    if (!pm.length) return null;
+    return '<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>' +
+      `<name>${x('Mapa Fácil – ' + (mapafacilId(k) || 'lote'))}</name>` +
+      '<Style id="lote"><LineStyle><color>ffef46d9</color><width>2.5</width></LineStyle><PolyStyle><color>33ef46d9</color></PolyStyle></Style>' +
+      '<Style id="quadra"><LineStyle><color>ff9ca3af</color><width>1.5</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>' +
+      '<Style id="setor"><LineStyle><color>ff0f766e</color><width>2</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>' +
+      '<Style id="vert"><IconStyle><color>ffef46d9</color><scale>0.5</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0.6</scale></LabelStyle></Style>' +
+      pm.join('') + '</Document></kml>';
+  }
+  const mapafacilId = k => [k.lote && k.lote.nome ? 'Lote ' + k.lote.nome : '', k.quadra ? 'Qd ' + k.quadra : '', k.bairro || ''].filter(Boolean).join(' · ');
+
+  // ler KML (Polygon / LineString / Point) -> {nome, poligonos:[{nome, aneis(UTM)}], linhas, pontos}
+  function lerKml(texto, nomeArq) {
+    const doc = new DOMParser().parseFromString(texto, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error('Arquivo KML inválido.');
+    const coords = el => (el ? el.textContent.trim().split(/\s+/).map(t => t.split(',').map(Number)).filter(c => c.length >= 2 && isFinite(c[0]) && isFinite(c[1])) : [])
+      .map(([lo, la]) => geoParaUtmSul(lo, la));
+    const nomeDe = pm => { const n = pm.getElementsByTagName('name')[0]; return n ? n.textContent.trim() : ''; };
+    const out = { nome: nomeArq || 'KML', poligonos: [], linhas: [], pontos: [] };
+    for (const pm of Array.from(doc.getElementsByTagName('Placemark'))) {
+      const nm = nomeDe(pm);
+      for (const pg of Array.from(pm.getElementsByTagName('Polygon'))) {
+        const ob = pg.getElementsByTagName('outerBoundaryIs')[0];
+        const aneis = [coords(ob && ob.getElementsByTagName('coordinates')[0])];
+        for (const ib of Array.from(pg.getElementsByTagName('innerBoundaryIs'))) aneis.push(coords(ib.getElementsByTagName('coordinates')[0]));
+        if (aneis[0].length >= 3) out.poligonos.push({ nome: nm, aneis });
+      }
+      for (const ls of Array.from(pm.getElementsByTagName('LineString'))) {
+        const c = coords(ls.getElementsByTagName('coordinates')[0]);
+        if (c.length >= 2) out.linhas.push({ nome: nm, coords: c });
+      }
+      for (const pt of Array.from(pm.getElementsByTagName('Point'))) {
+        const c = coords(pt.getElementsByTagName('coordinates')[0]);
+        if (c.length) out.pontos.push({ nome: nm, e: c[0][0], n: c[0][1] });
+      }
+    }
+    // uma linha fechada (sem polígono) também serve de contorno
+    if (!out.poligonos.length) for (const l of out.linhas) {
+      const a = l.coords[0], b = l.coords[l.coords.length - 1];
+      if (l.coords.length >= 4 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05) out.poligonos.push({ nome: l.nome, aneis: [l.coords] });
+    }
+    if (!out.poligonos.length && !out.linhas.length && !out.pontos.length) throw new Error('Não achei polígono, linha nem ponto no KML.');
+    return out;
+  }
+
+  function distPontoSeg(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    let t = L ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }
+  function distPontoAnel(p, r) { let m = Infinity; for (let i = 0; i < r.length - 1; i++) m = Math.min(m, distPontoSeg(p, r[i], r[i + 1])); return m; }
+  function fechar(r) { const a = r[0], b = r[r.length - 1]; return (a[0] === b[0] && a[1] === b[1]) ? r : r.concat([a]); }
+
+  // comparação levantamento (KML) × lote da prefeitura – afastamento pelos vértices (Hausdorff dos contornos)
+  function compararKml(kmlPol, lote) {
+    const a = fechar(kmlPol.aneis[0]), b = fechar(lote.aneis[0]);
+    const ap = areaPerimetro([a]), bp = areaPerimetro([b]);
+    let maxA = 0, ondeA = null, maxB = 0, ondeB = null;
+    a.slice(0, -1).forEach((p, i) => { const d = distPontoAnel(p, b); if (d > maxA) { maxA = d; ondeA = i; } });
+    b.slice(0, -1).forEach((p, i) => { const d = distPontoAnel(p, a); if (d > maxB) { maxB = d; ondeB = i; } });
+    return { area_kml: ap.area, perim_kml: ap.perimetro, area_pref: bp.area, perim_pref: bp.perimetro, dif: ap.area - bp.area,
+             afast: Math.max(maxA, maxB), onde: maxA >= maxB ? `vértice ${ondeA + 1} do levantamento` : `vértice V${ondeB + 1} da prefeitura`,
+             comum: null };
+  }
+
+  let kmlCarregado = null, camadaKml = null;
+  function tirarKml() { if (camadaKml) { try { camadaKml.tirar(); } catch (e) { /* nada */ } camadaKml = null; } }
+
+  function desenharKml(kml, aoTerminar) {
+    tirarKml();
+    const M = acharMapa();
+    if (!M || typeof W.require !== 'function') { aoTerminar(false); return; }
+    const wk = (M.m.spatialReference || {}).wkid, mesmoSR = wk === 31982;
+    const xy = ([e, n]) => mesmoSR ? [e, n] : utmSulParaGeo(e, n);
+    const srw = mesmoSR ? 31982 : 4326;
+    const mods3 = ['esri/layers/GraphicsLayer', 'esri/graphic', 'esri/geometry/Polygon', 'esri/geometry/Polyline', 'esri/geometry/Point',
+      'esri/SpatialReference', 'esri/symbols/SimpleFillSymbol', 'esri/symbols/SimpleLineSymbol', 'esri/symbols/SimpleMarkerSymbol',
+      'esri/symbols/TextSymbol', 'esri/symbols/Font', 'esri/Color', 'esri/graphicsUtils'];
+    const lote = (pacote().lote || {});
+    const pedirComum = (fazer) => {           // área comum pelo geometryEngine do próprio ArcGIS (se houver)
+      W.require(['esri/geometry/geometryEngine'], ge => { try { fazer(ge); } catch (e) { /* sem área comum */ } }, () => {});
+    };
+    if (M.v === 3) {
+      W.require(mods3, function (GL, Graphic, Polygon, Polyline, Point, SR, SFS, SLS, SMS, TS, Font, Color, gu) {
+        try {
+          const gl = new GL({ id: 'mfg_kml' }), sr = new SR(srw);
+          const linhaV = new SLS(SLS.STYLE_SOLID, new Color([220, 38, 38, 1]), 2.2);
+          for (const p of kml.poligonos) gl.add(new Graphic(new Polygon({ rings: p.aneis.map(r => fechar(r).map(xy)), spatialReference: { wkid: srw } }),
+            new SFS(SFS.STYLE_SOLID, linhaV, new Color([220, 38, 38, 0.12])), { nome: p.nome }));
+          for (const l of kml.linhas) gl.add(new Graphic(new Polyline({ paths: [l.coords.map(xy)], spatialReference: { wkid: srw } }),
+            new SLS(SLS.STYLE_DASH, new Color([220, 38, 38, 0.8]), 1.2)));
+          for (const p of kml.pontos) {
+            const pt = new Point(...xy([p.e, p.n]), sr);
+            gl.add(new Graphic(pt, new SMS(SMS.STYLE_CIRCLE, 6, new SLS(SLS.STYLE_SOLID, new Color('#fff'), 1), new Color('#DC2626'))));
+            if (p.nome) gl.add(new Graphic(pt, new TS(p.nome).setColor(new Color('#991B1B')).setOffset(0, 7)
+              .setFont(new Font('8pt', Font.STYLE_NORMAL, Font.VARIANT_NORMAL, Font.WEIGHT_BOLD, 'Arial'))));
+          }
+          M.m.addLayer(gl);
+          camadaKml = { tirar: () => M.m.removeLayer(gl) };
+          try { const ext = gu.graphicsExtent(gl.graphics); if (ext) M.m.setExtent(ext.expand(1.8)); } catch (e) { /* sem zoom */ }
+          if (kml.poligonos.length && lote.aneis) pedirComum(ge => {
+            const a = new Polygon({ rings: [fechar(kml.poligonos[0].aneis[0])], spatialReference: { wkid: 31982 } });
+            const b = new Polygon({ rings: [fechar(lote.aneis[0])], spatialReference: { wkid: 31982 } });
+            const i = ge.intersect(a, b); kml._comum = i ? Math.abs(ge.planarArea(i, 'square-meters')) : 0; desenhar();
+          });
+          aoTerminar(true);
+        } catch (e) { console.error('[MFG] KML 3.x', e); aoTerminar(false); }
+      }, () => aoTerminar(false));
+    } else {
+      W.require(['esri/layers/GraphicsLayer', 'esri/Graphic'], function (GL, Graphic) {
+        try {
+          const gl = new GL({ id: 'mfg_kml', title: 'Levantamento (KML)' }), sr = { wkid: srw }, gs = [];
+          for (const p of kml.poligonos) gs.push(new Graphic({ geometry: { type: 'polygon', rings: p.aneis.map(r => fechar(r).map(xy)), spatialReference: sr },
+            symbol: { type: 'simple-fill', color: [220, 38, 38, 0.12], outline: { color: [220, 38, 38, 1], width: 2 } }, attributes: { nome: p.nome } }));
+          for (const l of kml.linhas) gs.push(new Graphic({ geometry: { type: 'polyline', paths: [l.coords.map(xy)], spatialReference: sr },
+            symbol: { type: 'simple-line', color: [220, 38, 38, 0.8], width: 1, style: 'dash' } }));
+          for (const p of kml.pontos) {
+            const [x0, y0] = xy([p.e, p.n]);
+            gs.push(new Graphic({ geometry: { type: 'point', x: x0, y: y0, spatialReference: sr }, symbol: { type: 'simple-marker', size: 5, color: '#DC2626', outline: { color: 'white', width: 1 } } }));
+            if (p.nome) gs.push(new Graphic({ geometry: { type: 'point', x: x0, y: y0, spatialReference: sr },
+              symbol: { type: 'text', text: p.nome, color: '#991B1B', yoffset: 7, font: { size: 8, weight: 'bold' } } }));
+          }
+          gl.addMany(gs); M.m.map.add(gl);
+          camadaKml = { tirar: () => M.m.map.remove(gl) };
+          try { M.m.goTo(gs).catch(() => {}); } catch (e) { /* sem zoom */ }
+          aoTerminar(true);
+        } catch (e) { console.error('[MFG] KML 4.x', e); aoTerminar(false); }
+      }, () => aoTerminar(false));
+    }
+  }
+
+  function abrirKml() {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.kml,application/vnd.google-earth.kml+xml';
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0]; if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try { kmlCarregado = lerKml(String(rd.result), f.name); }
+        catch (e) { alert('KML: ' + e.message + (/\.kmz$/i.test(f.name) ? '\nKMZ é compactado: no Google Earth use "Salvar lugar como…" → KML.' : '')); return; }
+        desenharKml(kmlCarregado, ok => {
+          if (!ok) alert('O KML foi lido, mas não consegui desenhar no mapa do site. A comparação aparece no painel.');
+          desenhar();
+        });
+      };
+      rd.readAsText(f);
+    };
+    inp.click();
+  }
+
+  function blocoKml(k) {
+    let h = `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #E2E8F0"><b>📐 Levantamento (KML)</b>
+      <div style="margin:3px 0;display:flex;gap:6px;flex-wrap:wrap"><button id="mfg-kml-abrir">📂 Abrir KML levantado</button>` +
+      (kmlCarregado ? `<button id="mfg-kml-tirar">✖ Tirar</button>` : '') + `</div>`;
+    if (kmlCarregado) {
+      const K = kmlCarregado;
+      h += `<div style="font-size:11px;color:#475569">${esc(K.nome)}: ${K.poligonos.length} polígono(s), ${K.pontos.length} ponto(s)</div>`;
+      if (K.poligonos.length && k.lote && k.lote.aneis) {
+        const c = compararKml(K.poligonos[0], k.lote);
+        const cor = c.afast > 1 ? '#B91C1C' : c.afast > 0.3 ? '#B45309' : '#15803D';
+        h += `<table style="border-collapse:collapse;width:100%;margin-top:3px">
+          <tr><td style="color:#64748B">Levantado</td><td><b>${br(c.area_kml)} m²</b> · ${br(c.perim_kml)} m</td></tr>
+          <tr><td style="color:#64748B">Prefeitura</td><td><b>${br(c.area_pref)} m²</b> · ${br(c.perim_pref)} m</td></tr>
+          <tr><td style="color:#64748B">Diferença</td><td><b>${c.dif >= 0 ? '+' : '−'}${br(Math.abs(c.dif))} m²</b> (${br(c.area_pref ? 100 * c.dif / c.area_pref : 0, 1)}%)</td></tr>` +
+          (K._comum !== undefined ? `<tr><td style="color:#64748B">Em comum</td><td>${br(K._comum)} m² · só levantado ${br(c.area_kml - K._comum)} · só prefeitura ${br(c.area_pref - K._comum)}</td></tr>` : '') +
+          `<tr><td style="color:#64748B">Maior afastamento</td><td style="color:${cor}"><b>${br(c.afast)} m</b> <span style="font-size:10px">(${esc(c.onde)})</span></td></tr></table>`;
+      } else if (K.poligonos.length) {
+        const ap = areaPerimetro([fechar(K.poligonos[0].aneis[0])]);
+        h += `<div style="font-size:11px">Área levantada: <b>${br(ap.area)} m²</b> · clique no lote para comparar.</div>`;
+      }
+    }
+    return h + '</div>';
+  }
+
   const abertos = {};
   const nomeArqSeguro = s => String(s).replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
   function blocoAnexos(k) {
@@ -441,10 +650,10 @@
         : (k.bairro_info ? `<table style="border-collapse:collapse;width:100%">${lin('Bairro/loteamento', k.bairro_info.nome)}
             ${lin('População', k.bairro_info.populacao ? Number(k.bairro_info.populacao).toLocaleString('pt-BR') : '')}</table>`
           : `<div style="color:#64748B">Clique num lote (ou setor) no mapa.<br>${cap.ordem.length} camada(s) capturada(s).</div>`)) +
-      blocoAnexos(k) + blocoComercios(k) +
+      blocoAnexos(k) + blocoComercios(k) + blocoKml(k) +
       `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
          <button id="mfg-copiar" style="flex:1">📋 Copiar p/ Gerenciador</button>
-         <button id="mfg-geo">⬇ GeoJSON</button><button id="mfg-json">⬇ Pacote</button>
+         <button id="mfg-geo">⬇ GeoJSON</button><button id="mfg-kml-lote" title="Lote (e quadra/setor capturados) para o Google Earth">⬇ KML</button><button id="mfg-json">⬇ Pacote</button>
          <button id="mfg-anx" title="Lista os anexos (decreto, planta do loteamento…) do lote, quadra e bairro">📎 Buscar anexos</button>
          <button id="mfg-limpar" title="Esquecer o que foi capturado">🗑</button></div>
        <div style="margin-top:6px;color:#94A3B8;font-size:11px">${cap.ordem.length} camada(s) lidas do próprio site · v${VERSAO}
@@ -456,6 +665,10 @@
     p.querySelector('#mfg-geo').onclick = () => baixar(nomeArq + '.geojson', JSON.stringify(geojson()), 'application/geo+json');
     p.querySelector('#mfg-json').onclick = () => baixar(nomeArq + '.mapafacil.json', JSON.stringify(pacote(), null, 1), 'application/json');
     p.querySelector('#mfg-anx').onclick = e => buscarAnexos(e.target);
+    p.querySelector('#mfg-kml-lote').onclick = () => { const t = kmlLote(); if (!t) { alert('Clique antes num lote (ou setor) no mapa.'); return; }
+      baixar(nomeArq + '.kml', t, 'application/vnd.google-earth.kml+xml'); };
+    p.querySelector('#mfg-kml-abrir').onclick = abrirKml;
+    const bt_ = p.querySelector('#mfg-kml-tirar'); if (bt_) bt_.onclick = () => { tirarKml(); kmlCarregado = null; desenhar(); };
     const bm = p.querySelector('#mfg-mapa');
     if (bm) bm.onclick = () => {
       if (camadaMapa) { tirarDoMapa(); desenhar(); return; }
@@ -481,5 +694,6 @@
              sr: M ? (M.m.spatialReference || {}).wkid : null, esri_version: (W.esri && W.esri.version) || null,
              candidatos: Object.keys(W).filter(k => { try { const o = W[k]; return o && typeof o === 'object' && (o.graphics || o.toScreen || (o.map && o.map.layers)); } catch (e) { return false; } }).slice(0, 15) };
   }
-  W.MFG = { pacote, geojson, captura: cap, _guardar: guardar, diagnostico, utmSulParaGeo };
+  W.MFG = { pacote, geojson, captura: cap, _guardar: guardar, diagnostico, utmSulParaGeo, geoParaUtmSul, kmlLote, lerKml, compararKml,
+            _kml: () => kmlCarregado, _setKml: (t, n) => { kmlCarregado = lerKml(t, n); desenhar(); return kmlCarregado; } };
 })();
