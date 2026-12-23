@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mapa Fácil → Gerenciador de Projetos
 // @namespace    marciovicariotopografia.com.br
-// @version      1.4
+// @version      1.5
 // @description  Junta o que o Mapa Fácil já consulta ao clicar no lote/setor (lote, quadra, bairro, inscrição, IPTU, cartório, plano diretor, restrições…) e entrega ao Gerenciador: copiar o pacote ou baixar GeoJSON.
 // @match        https://portalmapa.goiania.go.gov.br/mapafacil/*
 // @run-at       document-start
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
   const W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
-  const VERSAO = '1.4';
+  const VERSAO = '1.5';
   const BASE = 'https://portalmapa.goiania.go.gov.br/servicogyn/rest/services/MapaServer/';
 
   // ------------------------------------------------------------------ catálogo (nome das camadas que interessam)
@@ -598,6 +598,96 @@
     return h + '</div>';
   }
 
+
+  // ------------------------------------------------------------------ 📁 salvar os anexos na pasta do setor ("Setor 01.pdf"…)
+  const EXT = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/tiff': 'tif', 'image/tif': 'tif',
+                'application/zip': 'zip', 'application/x-zip-compressed': 'zip', 'image/vnd.dwg': 'dwg', 'application/acad': 'dwg',
+                'image/x-dwg': 'dwg', 'application/dxf': 'dxf', 'image/bmp': 'bmp', 'image/gif': 'gif' };
+  const extDe = (tipo, nome) => {
+    const t = String(tipo || '').split(';')[0].trim().toLowerCase();
+    if (EXT[t]) return EXT[t];
+    const m = String(nome || '').match(/\.([a-z0-9]{2,4})$/i); return m ? m[1].toLowerCase() : 'pdf';
+  };
+  const nomeSetor = k => nomeArqSeguro((k.bairro_info && k.bairro_info.nome) || k.bairro || 'Setor');
+
+  // lista com o nome final de cada anexo: setor -> "Setor 01"; lote/quadra -> "Setor Qd X Lt Y 01"
+  function planoAnexos(k) {
+    const setor = nomeSetor(k), out = [];
+    const grupos = k.anexos.slice().sort((a, b) => (a.dono.startsWith('Feature_Base/2') ? 0 : 1) - (b.dono.startsWith('Feature_Base/2') ? 0 : 1));
+    for (const g of grupos) {
+      const ehSetor = g.dono.startsWith('Feature_Base/2/');
+      const qd = k.quadra ? 'Qd ' + k.quadra : '', lt = k.lote && k.lote.nome ? 'Lt ' + k.lote.nome : '';
+      const pref = ehSetor ? setor : nomeArqSeguro([setor, qd, g.dono.startsWith('Feature_Base/1/') ? '' : lt].filter(Boolean).join(' '));
+      const itens = g.itens.slice().sort((a, b) => Number(a.id) - Number(b.id));
+      itens.forEach((a, i) => out.push({ a, base: `${pref} ${String(i + 1).padStart(2, '0')}`, origem: g.de }));
+    }
+    return out;
+  }
+
+  async function baixarBlob(url) {
+    const r = await fetchOrig.call(W, url, { credentials: 'include' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.blob();
+  }
+
+  async function salvarAnexosNaPasta(botao) {
+    const k = pacote();
+    const plano = planoAnexos(k);
+    if (!plano.length) { alert('Nenhum anexo capturado. Clique no setor e em 📎 Buscar anexos antes.'); return; }
+    const setor = nomeSetor(k);
+    const rotulo = botao.textContent;
+    const fim = (t) => { botao.textContent = rotulo; if (t) alert(t); };
+    // sem acesso a pastas (Firefox…): baixa com o nome do setor para a pasta de Downloads
+    if (typeof W.showDirectoryPicker !== 'function') {
+      if (!confirm(`Este navegador não grava direto numa pasta.\nBaixar os ${plano.length} anexo(s) com o nome "${setor} 01…" para a pasta de Downloads?`)) return;
+      botao.textContent = '⏳…';
+      for (const it of plano) {
+        try { const b = await baixarBlob(it.a.url); baixarArquivo(`${it.base}.${extDe(b.type || it.a.tipo, it.a.nome)}`, b); }
+        catch (e) { console.warn('[MFG] anexo', it.a.url, e); }
+      }
+      return fim();
+    }
+    let pasta;
+    try { pasta = await W.showDirectoryPicker({ id: 'mfg-setor', mode: 'readwrite' }); }
+    catch (e) { return fim(); }                                  // cancelou
+    if (pasta.name.trim().toLowerCase() !== setor.trim().toLowerCase()
+        && confirm(`A pasta escolhida é "${pasta.name}".\n\nOK = criar/usar a subpasta "${setor}" dentro dela\nCancelar = salvar aqui mesmo`)) {
+      pasta = await pasta.getDirectoryHandle(setor, { create: true });
+    }
+    botao.textContent = '⏳ Salvando…';
+    const existe = async n => { try { await pasta.getFileHandle(n); return true; } catch (e) { return false; } };
+    const linhas = [`Anexos do Mapa Fácil – ${setor} (${new Date().toLocaleDateString('pt-BR')})`, ''];
+    let novos = 0, ja = 0; const erros = [];
+    for (const it of plano) {
+      try {
+        // se já existe com qualquer extensão conhecida, não baixa de novo
+        let nome = null;
+        for (const e of new Set([extDe(it.a.tipo, it.a.nome), 'pdf', 'jpg', 'png', 'tif', 'dwg', 'zip'])) {
+          if (await existe(`${it.base}.${e}`)) { nome = `${it.base}.${e}`; break; }
+        }
+        if (nome) { ja++; }
+        else {
+          const b = await baixarBlob(it.a.url);
+          nome = `${it.base}.${extDe(b.type || it.a.tipo, it.a.nome)}`;
+          const fh = await pasta.getFileHandle(nome, { create: true });
+          const w = await fh.createWritable(); await w.write(b); await w.close(); novos++;
+        }
+        linhas.push(`${nome}\t${it.a.nome}${it.origem && !/Bairro/.test(it.origem) ? ' (' + it.origem + ')' : ''}`);
+      } catch (e) { erros.push(`${it.base}: ${e.message || e}`); }
+    }
+    try {
+      const fh = await pasta.getFileHandle(`${setor} - anexos.txt`, { create: true });
+      const w = await fh.createWritable(); await w.write('\ufeff' + linhas.join('\r\n') + '\r\n'); await w.close();
+    } catch (e) { erros.push('índice: ' + (e.message || e)); }
+    fim(`📁 ${pasta.name}: ${novos} anexo(s) salvo(s)` + (ja ? `, ${ja} já estava(m) lá` : '') +
+        `\nÍndice: "${setor} - anexos.txt"` + (erros.length ? `\n\n⚠ ${erros.length} com erro:\n` + erros.slice(0, 5).join('\n') : ''));
+  }
+
+  function baixarArquivo(nome, blob) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  }
+
   const abertos = {};
   const nomeArqSeguro = s => String(s).replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
   function blocoAnexos(k) {
@@ -606,6 +696,7 @@
     const corpo = k.anexos.map(g => `<div style="margin-top:3px;color:#64748B">${esc(g.de)}: ${g.itens.length ? '' : 'nenhum'}</div>` +
       g.itens.map(a => `<div>📄 <a href="${esc(a.url)}" target="_blank" rel="noopener" download="${esc(nomeArqSeguro(a.nome))}">${esc(a.nome)}</a></div>`).join('')).join('');
     return `<div style="margin-top:6px"><span class="mfg-tg" data-alvo="mfg-anexos" style="cursor:pointer;color:#0F766E"><b>📎 Anexos (${n})</b> ▾</span>
+      ${n ? `<div style="margin:3px 0"><button id="mfg-anx-pasta" title="Escolha a pasta do setor: os arquivos saem como &quot;${esc(nomeSetor(k))} 01&quot;, &quot;02&quot;… e um índice .txt">📁 Salvar na pasta do setor</button></div>` : ''}
       <div id="mfg-anexos" style="display:${abertos['mfg-anexos'] === false ? 'none' : 'block'};font-size:11px">${corpo}</div></div>`;
   }
   function blocoComercios(k) {
@@ -665,6 +756,7 @@
     p.querySelector('#mfg-geo').onclick = () => baixar(nomeArq + '.geojson', JSON.stringify(geojson()), 'application/geo+json');
     p.querySelector('#mfg-json').onclick = () => baixar(nomeArq + '.mapafacil.json', JSON.stringify(pacote(), null, 1), 'application/json');
     p.querySelector('#mfg-anx').onclick = e => buscarAnexos(e.target);
+    const bpa = p.querySelector('#mfg-anx-pasta'); if (bpa) bpa.onclick = e => salvarAnexosNaPasta(e.target);
     p.querySelector('#mfg-kml-lote').onclick = () => { const t = kmlLote(); if (!t) { alert('Clique antes num lote (ou setor) no mapa.'); return; }
       baixar(nomeArq + '.kml', t, 'application/vnd.google-earth.kml+xml'); };
     p.querySelector('#mfg-kml-abrir').onclick = abrirKml;
@@ -694,6 +786,6 @@
              sr: M ? (M.m.spatialReference || {}).wkid : null, esri_version: (W.esri && W.esri.version) || null,
              candidatos: Object.keys(W).filter(k => { try { const o = W[k]; return o && typeof o === 'object' && (o.graphics || o.toScreen || (o.map && o.map.layers)); } catch (e) { return false; } }).slice(0, 15) };
   }
-  W.MFG = { pacote, geojson, captura: cap, _guardar: guardar, diagnostico, utmSulParaGeo, geoParaUtmSul, kmlLote, lerKml, compararKml,
+  W.MFG = { planoAnexos: () => planoAnexos(pacote()), _salvarAnexos: salvarAnexosNaPasta, pacote, geojson, captura: cap, _guardar: guardar, diagnostico, utmSulParaGeo, geoParaUtmSul, kmlLote, lerKml, compararKml,
             _kml: () => kmlCarregado, _setKml: (t, n) => { kmlCarregado = lerKml(t, n); desenhar(); return kmlCarregado; } };
 })();
