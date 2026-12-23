@@ -1,0 +1,29 @@
+# Userscripts – Márcio Vicario Topografia
+
+Scripts para o [Tampermonkey](https://www.tampermonkey.net/).
+
+## Mapa Fácil → Gerenciador de Projetos
+
+**Instalar / atualizar:** com o Tampermonkey instalado, abra
+<https://raw.githubusercontent.com/MQJunior/userscripts/main/mapafacil_gerenciador.user.js>
+e clique em **Instalar**. Depois disso o Tampermonkey procura versões novas sozinho
+(ou em *Painel → Utilitários → Verificar atualizações*).
+
+No [Mapa Fácil](https://portalmapa.goiania.go.gov.br/mapafacil/), ao clicar num lote ou setor, abre um painel com:
+
+- lote, quadra, bairro/loteamento, logradouro, nº predial, CI, inscrição, IPTU;
+- circunscrição cartorária e Plano Diretor;
+- avisos (APP, nascente, risco geológico, declividade > 30%, área do aeroporto…);
+- 📎 anexos (decreto de aprovação, planta do loteamento) com link para baixar;
+- 🏪 atividades econômicas (nome + CNAE), com **🗺 Mostrar no mapa** por categoria e **⬇ KML**;
+- **📋 Copiar p/ Gerenciador**, **⬇ GeoJSON** (QGIS, SIRGAS 2000 / UTM 22S) e **⬇ Pacote**.
+
+O script lê as respostas que o próprio site já busca. Só consulta o servidor da prefeitura
+quando você clica em **📎 Buscar anexos**. Não envia dados para nenhum outro lugar.
+
+Diagnóstico (F12 → Console): `MFG.diagnostico()` e `MFG.pacote()`.
+
+## Versões
+- **1.2** – atividades econômicas no mapa (ícone por categoria CNAE + nome a partir de 1:8.000), legenda, KML.
+- **1.1** – setor/loteamento, anexos, atividades econômicas.
+- **1.0** – ficha do lote, GeoJSON e pacote para o Gerenciador.
